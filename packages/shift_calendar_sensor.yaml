@@ -1,0 +1,93 @@
+# =============================================================================
+# Shift Calendar Sensor  -  v1.0
+# =============================================================================
+# SPEC (rif. SPEC.md):
+#   - Sorgente: calendar.turnibea (un solo evento per giorno, o nessuno).
+#   - Il summary dell'evento = nome del turno; start/end = orario del turno.
+#   - Stato del sensore per il turno di OGGI (00:00-23:59), a prescindere
+#     dall'ora corrente (turno mostrato anche se gia' concluso):
+#       * con turno:  "<Nome> HH:MM-HH:MM"   es. "Mattina 08:00-16:00"
+#       * senza turno: "none"
+#   - Attributi: shift_name, start_time, end_time (per uso in automazioni).
+#   - Refresh: avvio HA, mezzanotte, e ogni 30 min (intercetta modifiche cal.).
+#   - Log: system_log.write con messaggi sintetici (info/debug).
+#
+# INSTALLAZIONE:
+#   configuration.yaml ->  homeassistant:\n  packages: !include_dir_named packages
+#   (oppure)             homeassistant:\n  packages:\n    shift: !include packages/shift_calendar_sensor.yaml
+# =============================================================================
+
+template:
+  # --- Trigger-based template sensor -----------------------------------------
+  - trigger:
+      # SPEC: refresh all'avvio di Home Assistant.
+      - platform: homeassistant
+        event: start
+      # SPEC: refresh a mezzanotte (nuovo giorno -> nuovo turno).
+      - platform: time
+        at: "00:00:00"
+      # SPEC: refresh periodico ogni 30 min per intercettare modifiche calendario.
+      - platform: time_pattern
+        minutes: "/30"
+
+    action:
+      # SPEC: recupero eventi del giorno corrente (finestra 00:00 -> 24:00).
+      - service: calendar.get_events
+        target:
+          entity_id: calendar.turnibea
+        data:
+          start_date_time: "{{ today_at('00:00') }}"          # inizio giornata locale
+          end_date_time: "{{ today_at('00:00') + timedelta(days=1) }}"  # esclusivo
+        response_variable: shift_events
+
+      # Estrazione del primo (ed unico) evento del giorno, se presente.
+      - variables:
+          # Lista eventi di oggi per il calendario turni.
+          shift_today: "{{ (shift_events['calendar.turnibea'].events | default([])) }}"
+          # Primo evento (per requisito ne esiste al massimo uno).
+          shift_event: "{{ shift_today[0] if shift_today | count > 0 else none }}"
+
+      # Log sintetico (INFO se turno presente, DEBUG se assente).
+      - choose:
+          - conditions: "{{ shift_event is not none }}"
+            sequence:
+              - service: system_log.write
+                data:
+                  level: info
+                  logger: shift_calendar_sensor
+                  message: >-
+                    Turno di oggi: {{ shift_event.summary }}
+                    ({{ as_local(as_datetime(shift_event.start)).strftime('%H:%M') }}-{{ as_local(as_datetime(shift_event.end)).strftime('%H:%M') }})
+        default:
+          - service: system_log.write
+            data:
+              level: debug
+              logger: shift_calendar_sensor
+              message: "Nessun turno per oggi."
+
+    sensor:
+      # -----------------------------------------------------------------------
+      # Sensore: stato = "<Nome> HH:MM-HH:MM" oppure "none".
+      # -----------------------------------------------------------------------
+      - name: "Shift Today"
+        unique_id: shift_calendar_today
+        icon: >-
+          {{ 'mdi:calendar-clock' if shift_event is not none else 'mdi:calendar-blank' }}
+        state: >-
+          {% if shift_event is not none %}
+            {{ shift_event.summary }}
+            {{- ' ' -}}
+            {{ as_local(as_datetime(shift_event.start)).strftime('%H:%M') }}-{{ as_local(as_datetime(shift_event.end)).strftime('%H:%M') }}
+          {% else %}
+            none
+          {% endif %}
+        attributes:
+          # Nome del turno (summary) o none.
+          shift_name: >-
+            {{ shift_event.summary if shift_event is not none else none }}
+          # Orario inizio in formato HH:MM (locale) o none.
+          start_time: >-
+            {{ as_local(as_datetime(shift_event.start)).strftime('%H:%M') if shift_event is not none else none }}
+          # Orario fine in formato HH:MM (locale) o none.
+          end_time: >-
+            {{ as_local(as_datetime(shift_event.end)).strftime('%H:%M') if shift_event is not none else none }}
